@@ -134,7 +134,7 @@ def delete_recurse(entry: FileEntry, dry_run: bool):
       if not dry_run:
         file.delete()
   
-def copy_file(src_file: Gio.File, dst_file: Gio.File, overwrite: bool, dry_run: bool):
+def copy_file(src_file: Gio.File, dst_file: Gio.File, overwrite: bool, dry_run: bool, update_modtime: bool):
   logging.info(
     f"{decode_uri(src_file.get_uri())} {'+>' if overwrite else '->'} {decode_uri(dst_file.get_uri())}"
   )
@@ -145,10 +145,15 @@ def copy_file(src_file: Gio.File, dst_file: Gio.File, overwrite: bool, dry_run: 
       'time_start': time.time(),
       'progress_shown': False
     }
+
+    flags = Gio.FileCopyFlags.OVERWRITE if overwrite else Gio.FileCopyFlags.NONE
+
+    if not update_modtime:
+      flags |= Gio.FileCopyFlags.TARGET_DEFAULT_MODIFIED_TIME
     
     src_file.copy(
       dst_file,
-      Gio.FileCopyFlags.OVERWRITE if overwrite else Gio.FileCopyFlags.NONE,
+      flags,
       None,
       progress_file_copy_show,
       data
@@ -161,20 +166,29 @@ def copy_file(src_file: Gio.File, dst_file: Gio.File, overwrite: bool, dry_run: 
     if data['progress_shown']:
       sys.stderr.write('\n')
   
-def copy_file_to_dir(src_file: Gio.File, dst_path: Gio.File, overwrite: bool, dry_run: bool):
+def copy_file_to_dir(src_file: Gio.File, dst_path: Gio.File, overwrite: bool, dry_run: bool, update_modtime: bool):
   """Copy a single file while keeping its filename the same at the destination.
 
   :param src_file: The path to the file to be copied.
   :param dst_path: The path to the directory where the file should be copied to.
                    Note that the filename of src_file will be appended to this path.
   """
-  copy_file(src_file, file_at(dst_path, src_file.get_basename()), overwrite, dry_run)
-    
+  copy_file(src_file, file_at(dst_path, src_file.get_basename()), overwrite, dry_run, update_modtime)
+
+def update_file_modtime(file: Gio.File, time: GLib.DateTime):
+  file.set_attribute_uint64(
+    Gio.FILE_ATTRIBUTE_TIME_MODIFIED,
+    time.to_unix_usec()//1000,
+    Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+    None
+    )
+  
 def progress_operation_show(num_dirs_remaining: int, num_files_done: int):
   """Print the known progress of the entire copy operation so far."""
   logging.info(f"Progress: {num_dirs_remaining} dirs remaining, synced {num_files_done} files")
 
 def sync_recurse(src: Gio.File, dst: Gio.File, dry_run: bool, size_only: bool, case_insensitive_protect: bool,
+                 update_modtime: bool,
                  exclude_src: list[Matcher],
                  exclude_dst: list[Matcher],
                  exclude_matcher_finders: list[MatcherFinder]):
@@ -196,17 +210,15 @@ def sync_recurse(src: Gio.File, dst: Gio.File, dry_run: bool, size_only: bool, c
   progress_last = time.time()
   dst_original = dst
 
-  attrs = set() if size_only else {Gio.FILE_ATTRIBUTE_TIME_MODIFIED, Gio.FILE_ATTRIBUTE_TIME_MODIFIED_USEC}
-  
   while stack:
     src, dst, exclude_src, exclude_dst = stack.pop()
 
     # Note that the original destination path needs to be excluded from syncing operations, to avoid infinite
     # recursion in case the dest directory is nested in the source.
-    src_files, src_dirs = files_and_dirs_get(src, [dst_original], attrs, case_insensitive_protect)
+    src_files, src_dirs = files_and_dirs_get(src, [dst_original], case_insensitive_protect)
 
     try:
-      dst_files, dst_dirs = files_and_dirs_get(dst, [], attrs, case_insensitive_protect)
+      dst_files, dst_dirs = files_and_dirs_get(dst, [], case_insensitive_protect)
     except GioSyncNotFound as e:
       dst_files = []
       dst_dirs = []
@@ -252,15 +264,15 @@ def sync_recurse(src: Gio.File, dst: Gio.File, dry_run: bool, size_only: bool, c
     src_diff_dirs = Diff(src_dirs, dst_dirs, True, size_only, exclude_final_src, exclude_final_dst)
     src_diff = Diff(src_files, dst_files, False, size_only, exclude_final_src, exclude_final_dst)
 
-    if any(diff.dirty_is() for diff in [src_diff_dirs, src_diff]):
+    if any(diff.is_dirty() for diff in [src_diff_dirs, src_diff]):
       logging.debug("Sync required at %s", decode_uri(dst.get_uri()))
       logging.debug("Active exclusions:\n  %s", '\n  '.join(m.description for m in exclude_final_src))
 
-    if src_diff_dirs.dirty_is() or src_diff_dirs.excluded_is:
+    if src_diff_dirs.is_dirty() or src_diff_dirs.is_excluded:
       logging.debug("Diff report for %s", decode_uri(dst.get_uri()))
       logging.debug(src_diff_dirs.describe() + "\n")
 
-    if src_diff_dirs.dirty_is():
+    if src_diff_dirs.is_dirty():
       for extra in src_diff_dirs.extra:
         # A directory exists in 'src' that's not found in 'dst'.
         #
@@ -271,16 +283,24 @@ def sync_recurse(src: Gio.File, dst: Gio.File, dry_run: bool, size_only: bool, c
       for missing in src_diff_dirs.missing:
         delete_recurse(missing.entry, dry_run)
 
-    if src_diff.dirty_is() or src_diff.excluded_is:
+    if src_diff.is_dirty() or src_diff.is_excluded:
       logging.debug(src_diff.describe() + "\n")
       
-    if src_diff.dirty_is():
+    if src_diff.is_dirty():
       for extra in src_diff.extra:
-        copy_file_to_dir(extra.file, dst, False, dry_run)
+        copy_file_to_dir(extra.file, dst, False, dry_run, update_modtime)
 
       for changed_src, changed_dst in src_diff.changed:
-        copy_file(changed_src.file, changed_dst.file, True, dry_run)
+        copy_file(changed_src.file, changed_dst.file, True, dry_run, update_modtime)
 
+      if update_modtime:
+        for modtime_src, modtime_dst in src_diff.changed_modtime_only:
+          logging.info(
+            f"{decode_uri(modtime_src.file.get_uri())} T> {decode_uri(modtime_dst.file.get_uri())}"
+          )
+          
+          update_file_modtime(modtime_dst.file, modtime_src.info.get_modification_date_time())
+        
       for missing in src_diff.missing:
         delete_recurse(missing.entry, dry_run)
 
@@ -303,7 +323,7 @@ def list_recurse(path: Gio.File):
     path = stack.pop()
     
     try:
-      files, dirs = files_and_dirs_get(path, [], set(), False)
+      files, dirs = files_and_dirs_get(path, [], False)
     except GioSyncNotFound:
       logging.warning("File disappeared: '%s'", decode_uri(path.get_uri()))
       continue
@@ -311,7 +331,7 @@ def list_recurse(path: Gio.File):
       logging.warning("%s", e)
       continue
       
-    for file, info in files:
+    for file, _ in files:
       print(decode_uri(file.get_uri()))
 
     stack.extend(reversed([d for d, _ in dirs]))
@@ -328,10 +348,16 @@ def main():
                       nargs='?',
                       help="GVfs URI of destination directory of sync operation. " +
                            "If not given, then list source files to stdout.")
+  parser.add_argument('--times',
+                      action=argparse.BooleanOptionalAction,
+                      default=True,
+                      help="Similar to the rsync option, this will enable update of modification time on the " +
+                           "destination. Use with --size-only to update timestamps on size-identical files without " +
+                           "copying.")
   parser.add_argument('--size-only',
                       action='store_true',
-                      help="Only consider file size when detecting changes. Useful when copying from an MTP " +
-                           "source to a non-MTP destination.")
+                      help="Only consider file size when deciding if data needs copying. Useful when copying from " +
+                           "an MTP source to a non-MTP destination.")
   parser.add_argument('--dry-run',
                       action='store_true',
                       help="Just describe what would be done, but don't make changes")
@@ -340,10 +366,14 @@ def main():
                       help="If one filesystem is case insensitive and the other is not, errors can occur during "
                            "file operations. This option will cause an error to be raised if a potential problem "
                            "is found. MTP is protected by default.")
+
+  # Please note that "argparse.BooleanOptionalAction" is not used here because the absence of the option causeses
+  # sensible default behaviour to be used. The "no-" option forces the default behaviour not to be used.
   parser.add_argument('--no-case-insensitive-protect',
                       action='store_true',
                       help="Ignores errors that can occur when trying to create two files having different cases "
                            "on case insensitive file systems.")
+  
   parser.add_argument('--ignore',
                       nargs='*',
                       default=[],
@@ -407,7 +437,7 @@ def main():
       exclude_finders.append(MatcherFinderGitignore())
 
     # Run sync
-    total = sync_recurse(src_path, dst_path, args.dry_run, args.size_only, case_insensitive_protect,
+    total = sync_recurse(src_path, dst_path, args.dry_run, args.size_only, case_insensitive_protect, args.times,
                          exclude_src, exclude_dst, exclude_finders)
     
     progress_operation_show(0, total)

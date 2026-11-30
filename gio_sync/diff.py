@@ -52,8 +52,9 @@ class Diff:
   """
   
   changed: set[tuple[FileEntryComparable, FileEntryComparable]]
+  changed_modtime_only: set[tuple[FileEntryComparable, FileEntryComparable]]
   excluded_with_matchers: list[tuple[FileEntry, list[Matcher]]]
-
+  extra: list[FileEntryComparable]
   
   def __init__(self,
                entries_left: list[FileEntry], entries_right: list[FileEntry], is_dir: bool,
@@ -63,25 +64,22 @@ class Diff:
     def sorted_list(x):
       return list(sorted(x, key=lambda i: i.info.get_name()))
 
-    def is_changed(l: FileEntryComparable, r: FileEntryComparable):
-      # Most filesystems don't record useful information in directory metadata about whether a change has
-      # happened to a file inside the directory.
-      if is_dir:
-        return False
+    def is_changed_modtime(l: FileEntryComparable, r: FileEntryComparable):
+      assert(l)
+      assert(r)
+
+      time_l = l.info.get_modification_date_time()
+      time_r = r.info.get_modification_date_time()
       
+      assert(time_l)
+      assert(time_r)
+      
+      return GLib.DateTime.compare(time_l, time_r) > 0
+    
+    def is_changed(l: FileEntryComparable, r: FileEntryComparable):
       size_diff = l.info.get_size() != r.info.get_size()
-
-      if size_only:
-        time_diff = False
-      else:
-        time_l = l.info.get_modification_date_time()
-        time_r = r.info.get_modification_date_time()
-        assert(time_l)
-        assert(time_r)
-
-        time_diff = GLib.DateTime.compare(time_l, time_r) > 0
         
-      return size_diff or time_diff
+      return size_diff if size_only else size_diff or is_changed_modtime(l, r)
 
     # Handle file exclusion
     def exclude_entries_and_report(entries: list[FileEntry], exclude_matchers: list[Matcher]):
@@ -118,21 +116,25 @@ class Diff:
     self.missing = sorted_list(rightfiles.difference(leftfiles))
 
     self.changed = set()
+    self.changed_modtime_only = set()
     
     # Most filesystems don't record useful information in directory metadata about whether a change has
     # happened to a file inside the directory.
     if not is_dir:
       for l in leftfiles:
         r = right.get(l.info.get_name())
-        if r and is_changed(l, r):
-          self.changed.add((l, r))
+        if r:
+          if is_changed(l, r):
+            self.changed.add((l, r))
+          elif is_changed_modtime(l, r):
+            self.changed_modtime_only.add((l, r))
 
     changed_left = { l[0] for l in self.changed }
     same_files_left = sorted_list(leftfiles.difference(extra.union(changed_left)))
     self.same = [(l, right[l.info.get_name()]) for l in same_files_left]
 
-  def dirty_is(self):
-    return self.extra or self.missing or self.changed
+  def is_dirty(self):
+    return self.extra or self.missing or self.changed or self.changed_modtime_only
 
   def describe(self):
     lf = '\n'
@@ -159,5 +161,5 @@ Excluded:
     """
 
   @property
-  def excluded_is(self):
+  def is_excluded(self):
     return len(self.excluded_with_matchers) > 0

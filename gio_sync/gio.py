@@ -12,7 +12,9 @@ FileEntry = tuple[Gio.File, Gio.FileInfo]
 
 DEFAULT_FILE_ATTRIBUTES = {Gio.FILE_ATTRIBUTE_STANDARD_NAME,
                            Gio.FILE_ATTRIBUTE_STANDARD_SIZE,
-                           Gio.FILE_ATTRIBUTE_STANDARD_TYPE}
+                           Gio.FILE_ATTRIBUTE_STANDARD_TYPE,
+                           Gio.FILE_ATTRIBUTE_TIME_MODIFIED,
+                           Gio.FILE_ATTRIBUTE_TIME_MODIFIED_USEC}
 
 
 class GioSyncNotFound(RuntimeError):
@@ -26,7 +28,7 @@ def file_at(gfile: Gio.File, *paths: str):
   """Construct a new Gio.File having the base URI of 'gfile', and path segments given by 'paths'."""
   return Gio.File.new_for_uri(gfile.get_uri() + '/' + '/'.join([urllib.parse.quote(f) for f in paths]))
 
-def files_and_dirs_get(gfile: Gio.File, exclude: list[Gio.File], attrs_extra: set, case_insensitive_protect: bool) -> (
+def files_and_dirs_get(gfile: Gio.File, exclude: list[Gio.File], case_insensitive_protect: bool) -> (
     tuple[list[FileEntry], list[FileEntry]]
 ):
   """Get a list of metadata of directories and files at the given path.
@@ -40,9 +42,7 @@ def files_and_dirs_get(gfile: Gio.File, exclude: list[Gio.File], attrs_extra: se
   :return: A tuple of FileEntry objects with content [directories, files].
   """
 
-  attrs = DEFAULT_FILE_ATTRIBUTES.union(attrs_extra)
-  
-  is_dir, gfile_info = test_dir(gfile, attrs)
+  is_dir, gfile_info = _test_dir(gfile, DEFAULT_FILE_ATTRIBUTES)
 
   if not is_dir:
     return ([(gfile, gfile_info)], [])
@@ -50,7 +50,7 @@ def files_and_dirs_get(gfile: Gio.File, exclude: list[Gio.File], attrs_extra: se
   files: list[FileEntry] = []
   dirs: list[FileEntry] = []
 
-  for f in gfile.enumerate_children(','.join(attrs), Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS):
+  for f in gfile.enumerate_children(','.join(DEFAULT_FILE_ATTRIBUTES), Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS):
     child_file = file_at(gfile, f.get_name())
     if any(child_file.equal(ex) for ex in exclude):
       logging.info("Skipping file: %s", decode_uri(child_file.get_uri()))
@@ -73,7 +73,7 @@ def files_and_dirs_get(gfile: Gio.File, exclude: list[Gio.File], attrs_extra: se
 
     dupes = []
     
-    for k, v in fileset.items():
+    for _, v in fileset.items():
       if len(v) > 1:
         dupes.extend(v)
         
@@ -85,7 +85,7 @@ def files_and_dirs_get(gfile: Gio.File, exclude: list[Gio.File], attrs_extra: se
       
   return (files, dirs)
 
-def test_dir(path: Gio.File, attrs: set = DEFAULT_FILE_ATTRIBUTES) -> tuple[bool, Gio.FileInfo]:
+def _test_dir(path: Gio.File, attrs: set) -> tuple[bool, Gio.FileInfo]:
   """Return (is_dir, info) for the given path, where 'is_dir' is true if it's a directory.
   
   Raise GioSyncNotFound if the path is non-existent.

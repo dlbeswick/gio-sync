@@ -65,7 +65,14 @@ def make_test_files(src_dir, srcs, dst_dir, dsts):
 
 class Test(unittest.TestCase):
 
-  def check_files(self, src_dir, srcs, dst_dir, expected=None):
+  def check_files(self, src_dir, srcs, dst_dir, expected_modtime_update, expected=None):
+    """
+    Check that files in the source and destination dir match.
+    File existence, content and modification times are checked.
+    
+    :param expected: If given, then this list is used as the list of files expected in the destination.
+                     Otherwise, the same list of source files is used.
+    """
 
     if expected == None:
       expected = srcs
@@ -85,18 +92,26 @@ class Test(unittest.TestCase):
           self.assertEqual(src_io.read(), dst_io.read(), f"File {dst} has content mismatch")
     print("All file content matches.")
     
-    for src, dst, _ in output_files:
-      # Note that Gio wasn't writing mod times with nanosecond precision for me, so just check up to
-      # microseconds.
-      self.assertLessEqual(
-        src.stat().st_mtime_ns//1000, dst.stat().st_mtime_ns//1000, f"File {dst} has unexpected mtime"
-      )
-    print("All file modification times are >= source.")
+    if expected_modtime_update:
+      for src, dst, _ in output_files:
+        self.assertLessEqual(
+          src.stat().st_mtime, dst.stat().st_mtime, f"File {dst} has unexpected mtime"
+        )
+        
+      print("All file modification times are >= source.")
+    else:
+      for src, dst, _ in output_files:
+        if src.stat().st_size != dst.stat().st_size:
+          self.assertNotEqual(
+            src.stat().st_mtime, dst.stat().st_mtime, f"File {dst} has unexpectedly equal mtime"
+          )
+        
+      print("All file modification times are != source where size is not equal.")
     
-  def run_and_check_files(self, src_dir, srcs, dst_dir, dsts, expected_dsts=None, *postargs):
+  def run_and_check_files(self, src_dir, srcs, dst_dir, dsts, expected_modtime_update, expected_dsts=None, *postargs):
     make_test_files(src_dir, srcs, dst_dir, dsts)
     run(src_dir, dst_dir, *postargs)
-    self.check_files(src_dir, srcs, dst_dir, expected_dsts)
+    self.check_files(src_dir, srcs, dst_dir, expected_modtime_update, expected_dsts)
 
     
   def test_recurse(self):
@@ -108,7 +123,7 @@ class Test(unittest.TestCase):
         "1/2/3/3.txt"
       ]
       
-      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [])
+      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [], True)
 
   def test_delete(self):
     with tempfile.TemporaryDirectory() as src:
@@ -128,7 +143,8 @@ class Test(unittest.TestCase):
             "1/2/3/3.txt",
             "2",
             "3/4"
-          ]
+          ],
+          True
         )
         
   def test_change(self):
@@ -159,7 +175,7 @@ class Test(unittest.TestCase):
         # * Creation of output directory when it doesn't exist.
         run(src, dst)
           
-        self.check_files(src, srcs, dst)
+        self.check_files(src, srcs, dst, True)
 
         # Test size change without timestamp change
         with open(Path(src, "1/2/3/3change.txt"), "w") as io:
@@ -169,26 +185,84 @@ class Test(unittest.TestCase):
         os.utime(Path(dst, "1/2/3/3change.txt"), ns=(0, 0))
         run(src, dst)
 
-        self.check_files(src, srcs, dst)
+        self.check_files(src, srcs, dst, True)
         
         # Test mtime change detection
         print("MTIME CHANGE")
-        os.utime(Path(src, "1/2/3/3change.txt"), ns=(0, 1000))
+        os.utime(Path(src, "1/2/3/3change.txt"), ns=(1000, 0))
         os.utime(Path(dst, "1/2/3/3change.txt"), ns=(0, 0))
 
         run(src, dst)
         
-        self.check_files(src, srcs, dst)
+        self.check_files(src, srcs, dst, True)
         
         # Test --size-only
         print("SIZE ONLY")
-        os.utime(Path(src, "1/2/3/3change.txt"), ns=(0, 1000))
+        os.utime(Path(src, "1/2/3/3change.txt"), ns=(1000, 0))
         os.utime(Path(dst, "1/2/3/3change.txt"), ns=(0, 0))
 
         run('--size-only', src, dst)
         
         self.assertEqual(Path(dst, "1/2/3/3change.txt").stat().st_mtime_ns, 0,
                          "Dest file should not have been copied as timestamp changes without size")
+        
+  def test_modtime(self):
+    def setup(src, dst):
+      srcs, dsts = make_test_files(
+        src,
+        [
+          "size-same-modtime-same.txt",
+          "size-diff-modtime-same.txt",
+          "size-same-modtime-diff.txt",
+          "size-diff-modtime-diff.txt",
+          "extra.txt"
+        ],
+        dst,
+        [
+          "size-same-modtime-same.txt",
+          "size-diff-modtime-same.txt",
+          "size-same-modtime-diff.txt",
+          "size-diff-modtime-diff.txt",
+          "deleted.txt"
+        ]
+      )
+
+      with open(Path(src, "size-diff-modtime-diff.txt"), "w") as io:
+        io.write("new data in the file")
+      with open(Path(src, "size-diff-modtime-same.txt"), "w") as io:
+        io.write("new data in the file")
+
+      os.utime(Path(src, "size-same-modtime-same.txt"), ns=(0, 0))
+      os.utime(Path(src, "size-diff-modtime-same.txt"), ns=(0, 0))
+      os.utime(Path(dst, "size-same-modtime-same.txt"), ns=(0, 0))
+      os.utime(Path(dst, "size-diff-modtime-same.txt"), ns=(0, 0))
+
+      os.utime(Path(src, "size-same-modtime-diff.txt"), ns=(1000, 0))
+      os.utime(Path(src, "size-diff-modtime-diff.txt"), ns=(0, 0))
+      os.utime(Path(dst, "size-same-modtime-diff.txt"), ns=(1000, 0))
+      os.utime(Path(dst, "size-diff-modtime-diff.txt"), ns=(0, 0))
+
+      return srcs
+
+    expected = [
+      "size-same-modtime-same.txt",
+      "size-diff-modtime-same.txt",
+      "size-same-modtime-diff.txt",
+      "size-diff-modtime-diff.txt",
+      "extra.txt"
+    ]
+
+    with tempfile.TemporaryDirectory() as src:
+      with tempfile.TemporaryDirectory() as dst:
+        srcs = setup(src, dst)
+        run('--size-only', '--times', src, dst)
+        self.check_files(src, srcs, dst, True, expected)
+
+    with tempfile.TemporaryDirectory() as src:
+      with tempfile.TemporaryDirectory() as dst:
+        srcs = setup(src, dst)
+        run('--size-only', '--no-times', src, dst)
+        self.check_files(src, srcs, dst, False, expected)
         
   def test_single_file(self):
     with tempfile.TemporaryDirectory() as src:
@@ -197,7 +271,7 @@ class Test(unittest.TestCase):
 
         run(f"{src}/0.txt", dst)
           
-        self.check_files(src, srcs, dst)
+        self.check_files(src, srcs, dst, True)
 
   def test_non_existent_single_file(self):
     with tempfile.TemporaryDirectory() as src:
@@ -226,7 +300,8 @@ class Test(unittest.TestCase):
         "exclude_3.txt",
       ]
       
-      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [], ["0.txt"], '--ignore', 'ignore*', 'exclude*')
+      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [], True, ["0.txt"],
+                               '--ignore', 'ignore*', 'exclude*')
 
   def test_ignore_file(self):
     with tempfile.TemporaryDirectory() as src:
@@ -238,7 +313,7 @@ class Test(unittest.TestCase):
         "exclude_3.txt",
       ]
       
-      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [], ["0.txt", ".gitignore"],
+      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [], True, ["0.txt", ".gitignore"],
                                '--ignore-file', os.path.join(src, ".gitignore"))
       
   def test_gitignore(self):
@@ -252,7 +327,7 @@ class Test(unittest.TestCase):
         "ignore_this_directory/ignored_child.txt",
       ]
       
-      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [], ["0.txt", ".gitignore"],
+      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [], True, ["0.txt", ".gitignore"],
                                '--gitignore')
 
   def test_recursive_gitignore(self):
@@ -270,7 +345,7 @@ class Test(unittest.TestCase):
         "child_with_gitignore/child2/do_not_rootignore_me_i'm_not_root.txt"
       ]
       
-      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [],
+      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [], True,
                                ["0.txt",
                                 ".gitignore",
                                 "don't_exclude_me.txt",
