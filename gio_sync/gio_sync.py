@@ -40,6 +40,7 @@ from .gio import decode_uri, file_at, files_and_dirs_get, FileEntry, GioSyncNotF
 from .diff import Diff
 from .matcher import Matcher, MatcherGitignore
 from .matcher_finder import MatcherFinder, MatcherFinderGitignore
+from .sync_db import sync_with_db
 
 import argparse
 import logging
@@ -47,6 +48,7 @@ import sys
 import time
 
 from collections import deque
+from dataclasses import dataclass
 from typing import TypedDict
 
 # Examples of using the GIO library can be seen here:
@@ -64,6 +66,16 @@ class ProgressData(TypedDict):
   time_start: float
   progress_shown: bool
 
+@dataclass 
+class SyncOperation:
+  src: Gio.File
+  dst: Gio.File
+  dry_run: bool
+  size_only: bool
+  case_insensitive_protect: bool
+  exclude_src: list[Matcher]
+  exclude_dst: list[Matcher]
+  exclude_matcher_finders: list[MatcherFinder]
   
 def progress_file_copy_show(current_num_bytes, total_num_bytes, user_data: ProgressData):
   """Show the progress of copying a single file."""
@@ -357,6 +369,10 @@ def main():
                       help="If given, then any '.gitignore' files found in the synced source directories will be "
                            "applied to files in that directory and its subdirectories."
                       )
+  parser.add_argument('--sync-db',
+                      help="If given, then a 'sync database' is stored at this location and will be used to speed " +
+                           "up transfers."
+                      )
   parser.add_argument('--verbose', action='store_true')
 
   args = parser.parse_args()
@@ -407,10 +423,15 @@ def main():
       exclude_finders.append(MatcherFinderGitignore())
 
     # Run sync
-    total = sync_recurse(src_path, dst_path, args.dry_run, args.size_only, case_insensitive_protect,
-                         exclude_src, exclude_dst, exclude_finders)
+    if args.sync_db:
+      total = sync_with_db(src_path, dst_path, args.dry_run, args.size_only, case_insensitive_protect,
+                           exclude_src, exclude_dst, exclude_finders)
+    else:
+      total = sync_recurse(src_path, dst_path, args.dry_run, args.size_only, case_insensitive_protect,
+                           exclude_src, exclude_dst, exclude_finders)
     
-    progress_operation_show(0, total)
+      progress_operation_show(0, total)
+      
     logging.info("Done")
   else:
     list_recurse(src_path)
