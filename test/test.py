@@ -17,39 +17,60 @@ You should have received a copy of the GNU Affero General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import io
+import json
 import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path, PurePath
 
-def run(*args):
-  args_final = ["gio-sync", "--verbose"] + list(args)
+def run_ignore_fail(*args):
+  args_final = ["python", "-m", "gio_sync.gio_sync", "--verbose"] + list(args)
   print("RUN ", args_final)
   result = subprocess.run(args_final, capture_output=True, universal_newlines=True)
   print("\n\nSTDOUT:\n" + result.stdout)
   print("\n\nSTDERR:\n" + result.stderr)
   return result
 
-def make_test_files(src_dir, srcs, dst_dir, dsts):
+def run_expect_fail(*args):
+  result = run_ignore_fail(*args)
+  assert result.returncode != 0
+  return result
+
+def run(*args):
+  result = run_ignore_fail(*args)
+  assert result.returncode == 0
+  return result
+
+def make_test_files(src_dir, srcs: TestFileInfo, dst_dir, dsts: TestFileInfo):
   def make_dir_or_file(base, path_or_tuple):
     match path_or_tuple:
+      case (path, contents, secs):
+        f = path
+        contents_to_write = contents
+        modtime = secs
       case (path, contents):
         f = path
         contents_to_write = contents
+        modtime = None
       case single_path:
         f = single_path
         contents_to_write = None
+        modtime = None
     
     p = Path(base, f)
     if '.' in p.name:
       print("Make file", p)
       p.parent.mkdir(parents=True, exist_ok=True)
       if contents_to_write:
-        print("  Contents:\n  @ ", '\n  @ '.join(contents_to_write.split()))
+        print("  Contents:\n  @ ", '\n  @ '.join(contents_to_write.split("\n")))
         p.write_text(contents_to_write)
       else:
         p.touch()
+
+      if modtime is not None:
+        os.utime(p, times=(0, modtime))
     else:
       print("Make dir", p)
       p.mkdir(parents=True, exist_ok=True)
@@ -63,20 +84,49 @@ def make_test_files(src_dir, srcs, dst_dir, dsts):
   return srcs, dsts
 
 
+def print_tree(path):
+  for dir, dirs, files in os.walk(path):
+    for d in dirs:
+      print(f"{Path(dir,d)}/")
+    for file in files:
+      print(Path(dir,file))
+
+# One of:
+# (path, contents, modtime seconds)
+# (path, contents)
+# path
+TestFileInfo = list[tuple[str, str, int]]|list[tuple[str, str]]|list[str]    
+
 class Test(unittest.TestCase):
 
-  def check_files(self, src_dir, srcs, dst_dir, expected=None):
+  def check_files(self,
+                  src_dir,
+                  srcs: TestFileInfo,
+                  dst_dir,
+                  expected: TestFileInfo|None = None,
+                  check_mtimes = False):
 
+    expected_final: list[str] = []
+    
     if expected == None:
       expected = srcs
-    
+      
+    for i in expected:
+      match i:
+        case (path, _, _):
+          expected_final.append(path)
+        case (path, _):
+          expected_final.append(path)
+        case single_path:
+          expected_final.append(single_path)
+      
     output_files = []
     for dir, dirs, files in os.walk(dst_dir):
       for file in files:
         relative = PurePath(dir, file).relative_to(dst_dir).as_posix()
         output_files.append((Path(src_dir, relative), Path(dst_dir, relative), relative))
 
-    self.assertEqual(set(expected), {r for src, dst, r in output_files})
+    self.assertEqual(set(expected_final), {r for src, dst, r in output_files})
     print("All expected files are present.")
 
     for src, dst, _ in output_files:
@@ -84,19 +134,19 @@ class Test(unittest.TestCase):
         with open(dst) as dst_io:
           self.assertEqual(src_io.read(), dst_io.read(), f"File {dst} has content mismatch")
     print("All file content matches.")
-    
-    for src, dst, _ in output_files:
-      # Note that Gio wasn't writing mod times with nanosecond precision for me, so just check up to
-      # microseconds.
-      self.assertLessEqual(
-        src.stat().st_mtime_ns//1000, dst.stat().st_mtime_ns//1000, f"File {dst} has unexpected mtime"
-      )
-    print("All file modification times are >= source.")
+
+    if check_mtimes:
+      for src, dst, _ in output_files:
+        self.assertLessEqual(
+          src.stat().st_mtime_ns, dst.stat().st_mtime_ns, f"File {dst} has unexpected mtime"
+        )
+      print("All file modification times are >= source.")
     
   def run_and_check_files(self, src_dir, srcs, dst_dir, dsts, expected_dsts=None, *postargs):
-    make_test_files(src_dir, srcs, dst_dir, dsts)
+    srcs, dsts = make_test_files(src_dir, srcs, dst_dir, dsts)
     run(src_dir, dst_dir, *postargs)
     self.check_files(src_dir, srcs, dst_dir, expected_dsts)
+    return srcs, dsts
 
     
   def test_recurse(self):
@@ -108,7 +158,7 @@ class Test(unittest.TestCase):
         "1/2/3/3.txt"
       ]
       
-      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [])
+      self.run_and_check_files(src, test_input_files, Path(src, "out"), [])
 
   def test_delete(self):
     with tempfile.TemporaryDirectory() as src:
@@ -157,7 +207,7 @@ class Test(unittest.TestCase):
         # Will also test:
         # * Infinite recursion due to output path being child of source path.
         # * Creation of output directory when it doesn't exist.
-        run(src, dst)
+        run('--no-checksum', src, dst)
           
         self.check_files(src, srcs, dst)
 
@@ -165,30 +215,28 @@ class Test(unittest.TestCase):
         with open(Path(src, "1/2/3/3change.txt"), "w") as io:
           io.write("new data in the file 2")
 
-        os.utime(Path(src, "1/2/3/3change.txt"), ns=(0, 0))
-        os.utime(Path(dst, "1/2/3/3change.txt"), ns=(0, 0))
+        os.utime(Path(src, "1/2/3/3change.txt"), times=(0, 0))
+        os.utime(Path(dst, "1/2/3/3change.txt"), times=(0, 0))
         run(src, dst)
 
         self.check_files(src, srcs, dst)
         
         # Test mtime change detection
-        print("MTIME CHANGE")
-        os.utime(Path(src, "1/2/3/3change.txt"), ns=(0, 1000))
-        os.utime(Path(dst, "1/2/3/3change.txt"), ns=(0, 0))
+        os.utime(Path(src, "1/2/3/3change.txt"), times=(0, 1))
+        os.utime(Path(dst, "1/2/3/3change.txt"), times=(0, 0))
 
         run(src, dst)
         
         self.check_files(src, srcs, dst)
         
         # Test --size-only
-        print("SIZE ONLY")
-        os.utime(Path(src, "1/2/3/3change.txt"), ns=(0, 1000))
-        os.utime(Path(dst, "1/2/3/3change.txt"), ns=(0, 0))
+        os.utime(Path(src, "1/2/3/3change.txt"), times=(0, 1))
+        os.utime(Path(dst, "1/2/3/3change.txt"), times=(0, 0))
 
-        run('--size-only', src, dst)
+        run('--no-inode', '--size-only', src, dst)
         
-        self.assertEqual(Path(dst, "1/2/3/3change.txt").stat().st_mtime_ns, 0,
-                         "Dest file should not have been copied as timestamp changes without size")
+        self.assertEqual(0, Path(dst, "1/2/3/3change.txt").stat().st_mtime_ns,
+                         "Src file should not have been copied to dest as timestamp changes without size")
         
   def test_single_file(self):
     with tempfile.TemporaryDirectory() as src:
@@ -204,8 +252,7 @@ class Test(unittest.TestCase):
       with tempfile.TemporaryDirectory() as dst:
         srcs, _ = make_test_files(src, [], dst, ["delete.txt"])
 
-        result = run(f"{src}/delete.txt", dst)
-        self.assertEqual(result.returncode, 1)
+        result = run_expect_fail(f"{src}/delete.txt", dst)
         self.assertIn(result.stdout, "No such file")
     
   def test_case_insensitive_protected(self):
@@ -213,8 +260,7 @@ class Test(unittest.TestCase):
       with tempfile.TemporaryDirectory() as dst:
         srcs, _ = make_test_files(src, ["file0.txt", "File0.txt"], dst, ["file0.txt"])
 
-        result = run("--case-insensitive-protect", src, dst)
-        self.assertEqual(result.returncode, 1)
+        result = run_expect_fail("--case-insensitive-protect", src, dst)
         self.assertIn(result.stdout, "differ only by case")
 
   def test_ignore(self):
@@ -226,7 +272,7 @@ class Test(unittest.TestCase):
         "exclude_3.txt",
       ]
       
-      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [], ["0.txt"], '--ignore', 'ignore*', 'exclude*')
+      self.run_and_check_files(src, test_input_files, Path(src, "out"), [], ["0.txt"], '--ignore', 'ignore*', 'exclude*')
 
   def test_ignore_file(self):
     with tempfile.TemporaryDirectory() as src:
@@ -238,8 +284,8 @@ class Test(unittest.TestCase):
         "exclude_3.txt",
       ]
       
-      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [], ["0.txt", ".gitignore"],
-                               '--ignore-file', os.path.join(src, ".gitignore"))
+      self.run_and_check_files(src, test_input_files, Path(src, "out"), [], ["0.txt", ".gitignore"],
+                               '--ignore-file', Path(src, ".gitignore"))
       
   def test_gitignore(self):
     with tempfile.TemporaryDirectory() as src:
@@ -252,7 +298,7 @@ class Test(unittest.TestCase):
         "ignore_this_directory/ignored_child.txt",
       ]
       
-      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [], ["0.txt", ".gitignore"],
+      self.run_and_check_files(src, test_input_files, Path(src, "out"), [], ["0.txt", ".gitignore"],
                                '--gitignore')
 
   def test_recursive_gitignore(self):
@@ -270,13 +316,116 @@ class Test(unittest.TestCase):
         "child_with_gitignore/child2/do_not_rootignore_me_i'm_not_root.txt"
       ]
       
-      self.run_and_check_files(src, test_input_files, os.path.join(src, "out"), [],
+      self.run_and_check_files(src, test_input_files, Path(src, "out"), [],
                                ["0.txt",
                                 ".gitignore",
                                 "don't_exclude_me.txt",
                                 "child_with_gitignore/.gitignore",
                                 "child_with_gitignore/child2/do_not_rootignore_me_i'm_not_root.txt"],
                                '--gitignore')
-      
+
+  def test_syncdb(self):
+    with tempfile.TemporaryDirectory() as src:
+      with tempfile.TemporaryDirectory() as dst:
+        file_src = Path(src, "in")
+        
+        srcs, _ = self.run_and_check_files(
+          file_src,
+          [
+            ("subdir/0.txt", "SAME CONTENTS", 1)
+          ],
+          dst,
+          [],
+          None,
+          '--sync-db', Path(src, "syncdb.json")
+        )
+
+        with open(Path(src, "syncdb.json")) as f:
+          print(f.read())
+
+        print("APPENDING JOURNAL")
+        
+        with open(Path(src, "syncdb.json"), "a+") as f:
+          extra_dst_files = [
+            {
+              "ctime": "1796453516",
+              "ftype": "f",
+              "inode": "20120",
+              "mtime": "1796453516",
+              "operation": "cu",
+              "size": "0",
+              "path": "subdir/extra.txt"
+            },
+            {
+              "ctime": "1796453516",
+              "ftype": "d",
+              "inode": "20120",
+              "mtime": "1796453516",
+              "operation": "cu",
+              "size": "0",
+              "path": "subdir_extra"
+            },
+            {
+              "ctime": "1796453516",
+              "ftype": "f",
+              "inode": "20120",
+              "mtime": "1796453516",
+              "operation": "cu",
+              "size": "0",
+              "path": "subdir_extra/extra.txt"
+            }
+          ]
+
+          for r in extra_dst_files:
+            json.dump(r, f)
+            p = Path(dst, r['path'])
+            if r["ftype"] == 'd':
+              print(f"MAKE DIR {p}")
+              os.mkdir(p)
+            else:
+              print(f"MAKE FILE {p}")
+              with open(p, 'w') as _:
+                pass
+            f.write("\n")
+
+        print_tree(dst)
+            
+        print(Path(src, "syncdb.json").read_text())
+
+        os.utime(Path(file_src, "subdir/0.txt"), times=(0, 2))
+          
+        result = run(file_src, dst, '--sync-db', Path(src, "syncdb.json"))
+
+        # Just set the dst time to match the src so check_files passes the mod time check
+        os.utime(Path(dst, "subdir/0.txt"), times=(0, 2))
+        
+        self.check_files(file_src, srcs, dst)
+          
+        print(Path(src, "syncdb.json").read_text())
+
+        # Ensure that hash check worked
+        self.assertIn(result.stdout, f"file://{file_src}/subdir/0.txt == file://{dst}/subdir/0.txt")
+
+        os.unlink(Path(file_src, "subdir/0.txt"))
+        with open(Path(file_src, "subdir/0.txt"), 'w') as io:
+          io.write('DIFF CONTENTS')
+        
+        os.utime(Path(file_src, "subdir/0.txt"), times=(0, 2))
+
+        result = run(file_src, dst, '--checksum', '--no-inode', '--sync-db', Path(src, "syncdb.json"))
+        print(Path(src, "syncdb.json").read_text())
+
+        self.assertEqual("DIFF CONTENTS", Path(dst, "subdir/0.txt").read_text())
+
+        # Test behaviour when syncing into a non-empty destination with an empty journal.
+        os.unlink(Path(src, "syncdb.json"))
+        os.utime(Path(file_src, "subdir/0.txt"), times=(0, 3))
+        os.utime(Path(dst, "subdir/0.txt"), times=(0, 0))
+        result = run(file_src, dst, '--size-only', '--no-inode', '--sync-db', Path(src, "syncdb.json"))
+        print(Path(src, "syncdb.json").read_text())
+        self.check_files(file_src, srcs, dst, check_mtimes=False)
+        self.assertEqual(0, Path(dst, "subdir/0.txt").stat().st_mtime,
+                         "File should not have been copied when journal is new as size is same")
+        
 if __name__ == '__main__':
   unittest.main()

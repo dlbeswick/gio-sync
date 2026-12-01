@@ -1,16 +1,35 @@
+"""
+gio-sync: Make use of the Gnome Gio library and GVFS to sync file paths.
+Copyright (C) 2026 David Beswick
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published
+by the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+"""
+from .gio import FileInfoProvider
+
 import py_walk
 
 import abc
 
-import gi
-gi.require_version("Gio", "2.0")
 from gi.repository import Gio # type: ignore
 
 
 class Matcher(abc.ABC):
+  """Provides methods for matching against files by some criteria, such as checking against lists of exclusions."""
   
   @abc.abstractmethod
-  def match_is(self, info: Gio.File):
+  def is_match(self, info: FileInfoProvider):
     return False
 
   @property
@@ -20,6 +39,7 @@ class Matcher(abc.ABC):
 
   
 class MatcherGitignore(Matcher):
+  """Checks if a given file matches a .gitignore spec."""
 
   @staticmethod
   def from_file(file: Gio.File, base_dir: Gio.File):
@@ -40,7 +60,7 @@ class MatcherGitignore(Matcher):
     self.pywalk_parser = pywalk_parser
     self.desc = desc
     
-  def match_is(self, info: Gio.File):
+  def is_match(self, info: FileInfoProvider):
     return self.pywalk_parser.match(info.get_path())
 
   @property

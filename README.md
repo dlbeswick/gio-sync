@@ -12,7 +12,7 @@ You might also be interested in looking at this project for an example of how to
 
 Although I use this on my own files, I also have good backups. All care has of course been taken during development, but please be careful with your important files! Consider running with the `--dry-run` parameter first to be sure that this program will do what you expect it to do.
 
-## The --size-only option: MTP has poor support for modification times
+## The `--size-only` option: MTP has poor support for modification times
 
 Some MTP devices record the file creation time, some don't. Some devices totally re-write the file when a new version of the file is pushed to the device, some don't. Some will update the 'timestamp' on the MTP file when this happens, and others won't.
 
@@ -24,6 +24,9 @@ Copying from MTP to a proper filesystem is also usually problematic. For instanc
 
 For any other unusual cases, the `--size-only` option might help.
 
+If one-way syncing from a source with good metadata support is good enough for your case, then another alternative 
+that also executes much faster is the `--sync-db` option. See the RUNNING section below.
+
 ## You must mount everything yourself, first
 
 This program won't mount any filesystems for you. Please make sure you can see your devices in the Gnome file explorer before running the program.
@@ -32,12 +35,13 @@ This program won't mount any filesystems for you. Please make sure you can see y
 
 If you have Windows, you probably don't need this program anyway.
 
-## File attributes aren't synced
+## Many file attributes aren't synced
 
 This is because of the focus on MTP, and because of MTP's general lack of support for setting file attributes.
 
 ## Symlinks
 
+Symlinks aren't followed, except in the given source and dest paths.
 Please see the program help for more information about symlink handling.
 
 ## If you need something, let me know
@@ -57,8 +61,7 @@ Download the `.whl` file from the most recent release at the [Github Releases pa
 1. Make sure the development package for `gobject-introspection` is installed on your system. On Ubuntu, type `sudo apt install libgirepository1.0-dev` in the Terminal. This is a requirement of the PyGObject PIP package.
 1. Make sure you have Python 3, PIP and the PIP `build` package installed. You'll probably also need to install `python3-venv` as `build` seems to complain on Ubuntu without it, even if you have `virtualenv` installed separately via PIP.
 
-        sudo apt install python3 python3-pip python3-venv
-        pip install build
+        sudo apt install python3 python3-pip python3-venv python3-build
 
 1. Build the package:
 
@@ -66,7 +69,7 @@ Download the `.whl` file from the most recent release at the [Github Releases pa
 		 
 1. Install the package with dependencies: 
 
-        pip install dist/*.whl
+        pipx install dist/*.whl
 
 # Running
 
@@ -108,6 +111,44 @@ When given, this option will parse any `.gitignore` files found in any of the sy
 
 This option doesn't cover any other files such as `.git/info/exclude`. Please add those files via the `--ignore-file` option if you wish to use them, for now. Let me know if this option would be useful to you.
 
+### Sync DB
+
+When the `--sync-db` option is given, metadata from the source side is cached in a local db as files are synced. 
+It's assumed that the destination side will never change except by this process, and so it's very quick to check which
+destination files need updating when source files change. 
+
+To get the benefit from this option, the source side should be quick to calculate metadata whereas the destination side
+should not. In this case, a sync of tens of thousands of files having no changes can finish almost instantly.
+
+The default options are usually the best choices, but this mode also respects options such as `--size-only` and 
+`--checksum`. There's not really a need to use `--size-only` here, in most cases, as the MTP timestamp problem is
+sidestepped by caching source system timestamps and assuming no changes on the destination side.
+
+If syncing to a destination where files already exist, start with a blank db. If the two sides get out of sync for
+some reason, then delete the db. In both cases, `gio-sync` will detect that the database is missing or incomplete and
+will execute slow metadata queries until the db has been fully built again. Subsequent syncs will be fast.
+
+It's safe to cancel the program while a sync with DB is happening. Again, on next run, the incomplete database will be
+detected and the syncs will be slower until the db is fully rebuilt. The database writes to disk regularly and so should be consistent with the state of the destination, even after most varieties of interruption. This is more likely
+when the destination provides "atomic" copy operations, as MTP does.
+
+Use of `--checksum-on-copy` is extra-helpful when using this mode.
+
+### `--checksum-on-copy` option
+
+This option will read both source and destination files and calculate a checksum before every copy. If the checksums
+match, the copy will be skipped. This can be helpful to avoid wearing out your SD card when fiddling with large files'
+metadata.
+
+### `--checksum` option
+
+This is a stricter version of the above where if all other metadata is equal, then checksums are calculated for source and dest files, and not just on copy. If checksums differ, then the files are considered different. It can be a lot slower as a result, but can be handy if you're not sure if file contents have got out of sync somehow, or corrupted.
+
+When used together with `--sync-db`, cached checksums from the destination will be used when available. However, source
+checksums always need to be calculated, so the sync will still be slower than usual, even with a fully built DB.
+
+This option also implies `--checksum-on-copy`.
+
 # Further help
 
 Please run `gio-sync --help` for further information and additional commandline parameters.
@@ -120,14 +161,24 @@ Please run `gio-sync --help` for further information and additional commandline 
 
 Because it uses simple MTP operations directly via Gio, it can be much quicker to run than other tools that are written assuming a regular POSIX filesystem.
 
+The addition of the "sync db" option provides a less common function that can be very useful to speeding up one-way
+syncs to services that are slow at querying metadata and walking file trees, like MTP.
+
 # For developers
 
 You can run tests as follows:
 
-    python3 test/test.py
+    python test/test.py
 	
-The tests are system-level tests and they call the `gio-sync` shell command entry point directly, so you may like to install the built package in a virtualenv to test any changes you're making during development.
+The tests are system-level tests that call the `gio-sync` command directly. As long as they're run from the root, then
+the correct code should be executed during testing.
 
+Run a specific test like so:
+
+    python test/test.py Test.test_syncdb
+    
+See the Python `unittests` documentation for more information.
+    
 # Issues
 
 Please do log any issues you come across in the [Bug Tracker](https://github.com/dlbeswick/gio-sync/issues).
