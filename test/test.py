@@ -89,7 +89,7 @@ class Test(unittest.TestCase):
       # Note that Gio wasn't writing mod times with nanosecond precision for me, so just check up to
       # microseconds.
       self.assertLessEqual(
-        src.stat().st_mtime_ns//1000, dst.stat().st_mtime_ns//1000, f"File {dst} has unexpected mtime"
+        src.stat().st_mtime_ns, dst.stat().st_mtime_ns, f"File {dst} has unexpected mtime"
       )
     print("All file modification times are >= source.")
     
@@ -172,8 +172,7 @@ class Test(unittest.TestCase):
         self.check_files(src, srcs, dst)
         
         # Test mtime change detection
-        print("MTIME CHANGE")
-        os.utime(Path(src, "1/2/3/3change.txt"), ns=(0, 1000))
+        os.utime(Path(src, "1/2/3/3change.txt"), ns=(1, 0))
         os.utime(Path(dst, "1/2/3/3change.txt"), ns=(0, 0))
 
         run(src, dst)
@@ -181,8 +180,7 @@ class Test(unittest.TestCase):
         self.check_files(src, srcs, dst)
         
         # Test --size-only
-        print("SIZE ONLY")
-        os.utime(Path(src, "1/2/3/3change.txt"), ns=(0, 1000))
+        os.utime(Path(src, "1/2/3/3change.txt"), ns=(1, 0))
         os.utime(Path(dst, "1/2/3/3change.txt"), ns=(0, 0))
 
         run('--size-only', src, dst)

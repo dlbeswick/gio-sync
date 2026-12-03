@@ -1,10 +1,15 @@
-from .gio import decode_uri, file_at, files_and_dirs_get, DEFAULT_FILE_ATTRIBUTES, FileEntry, GioSyncNotFound
-from .gio_sync import SyncOperation
-from gi.repository import Gio # type: ignore
+from .diff import Diff
+from .gio import (decode_uri, file_at, files_and_dirs_get, progress_operation_show, DEFAULT_FILE_ATTRIBUTES,
+                  FileInfoProvider, GioSyncNotFound)
 from .matcher import Matcher, MatcherGitignore
 from .matcher_finder import MatcherFinder, MatcherFinderGitignore
 
+from gi.repository import Gio # type: ignore
+from gi.repository import GLib # type: ignore
+
 import json
+import logging
+import os
 import time
 
 from collections import deque, OrderedDict
@@ -73,10 +78,10 @@ class SyncJournal:
     self.io = io
     self.io.seek(0)
   
-  def append(self):
-    # Append to IO
-    # Sync
-    pass
+  def add_record(self, record: SyncRecord):
+    json.dump(record, self.io)
+    self.io.write("\n")
+    os.fsync(self.io.fileno())
 
   def close(self):
     self.io.close()
@@ -109,40 +114,3 @@ class SyncDb:
 
   def has_entry(self, src_path: str):
     return src_path in self.records
-
-
-def sync_with_db(operation: SyncOperation, journal: SyncJournal):
-  
-  stack: deque[tuple[Gio.File, Gio.File, list[Matcher], list[Matcher]]] \
-    = deque([(operation.src, operation.dst, operation.exclude_src, operation.exclude_dst)])
-
-  db = SyncDb.from_journal(journal)
-  
-  done = 0
-  progress_last = time.time()
-
-  attrs = DEFAULT_FILE_ATTRIBUTES.union({
-    Gio.FILE_ATTRIBUTE_TIME_MODIFIED,
-    Gio.FILE_ATTRIBUTE_TIME_CHANGED,
-    Gio.FILE_ATTRIBUTE_UNIX_INODE
-  })
-  
-  while stack:
-    src, dst, exclude_src, exclude_dst = stack.pop()
-
-    # Note that the original destination path needs to be excluded from syncing operations, to avoid infinite
-    # recursion in case the dest directory is nested in the source.
-    src_files, src_dirs = files_and_dirs_get(src, [operation.dst], attrs, operation.case_insensitive_protect)
-    
-    # 1. Foreach file in src
-    #    File in db?
-    #      T. Db entry changed? Copy to dst.
-    #      F. Check hashes, copy to dst if absent or different.
-    #    Add to journal.
-    #    Add to db + mark present.
-    # 2. Reverse-foreach file in db
-    #    Assert: db is ordered by path depth.
-    #    a. File marked present?
-    #       T. Pass.
-    #       F. Delete from dst if present there.
-    # 3. Write compacted journal.

@@ -1,3 +1,5 @@
+from .diff import FileInfoProvider
+
 import py_walk
 
 import abc
@@ -10,7 +12,7 @@ from gi.repository import Gio # type: ignore
 class Matcher(abc.ABC):
   
   @abc.abstractmethod
-  def match_is(self, info: Gio.File):
+  def is_match(self, info: FileInfoProvider):
     return False
 
   @property
@@ -30,7 +32,7 @@ class MatcherGitignore(Matcher):
     )
 
   @staticmethod
-  def from_text(text: str, base_dir: Gio.File):
+  def from_text(text: str, base_dir: FileInfoProvider):
     return MatcherGitignore(
       py_walk.get_parser_from_text(text, base_dir.get_path()),
       f"gitignore spec '{text}'"
@@ -40,7 +42,7 @@ class MatcherGitignore(Matcher):
     self.pywalk_parser = pywalk_parser
     self.desc = desc
     
-  def match_is(self, info: Gio.File):
+  def is_match(self, info: FileInfoProvider):
     return self.pywalk_parser.match(info.get_path())
 
   @property
