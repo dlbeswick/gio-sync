@@ -45,12 +45,12 @@ gi.require_version("GLib", "2.0")
 from gi.repository import Gio # type: ignore
 from gi.repository import GLib # type: ignore
 
-from .gio import (decode_uri, file_at, files_and_dirs_get, progress_operation_show, DEFAULT_FILE_ATTRIBUTES,
-                  FileInfoProvider, FileInfoProviderGio, GioSyncNotFound)
+from .gio import (decode_uri, file_at, files_and_dirs_get, progress_operation_show,
+                  FileInfoProvider, FileInfoProviderGio, GioSyncNotFound, DEFAULT_FILE_ATTRIBUTES_STR)
 from .diff import Diff
 from .matcher import Matcher, MatcherGitignore
-from .matcher_finder import MatcherFinder, MatcherFinderGitignore
-from .sync_db import SyncDb, SyncJournal
+from .matcher_finder import MatcherFinderGitignore
+from .sync_db import FileInfoProviderSyncDb, SyncDb, SyncJournal, SyncMetadata, SyncRecord, DbSyncRecord, SyncRecordOp
 from .sync_operation import SyncOperation
 
 import argparse
@@ -59,7 +59,9 @@ import sys
 import time
 
 from collections import deque
-from typing import TypedDict
+from typing import Callable, TypedDict
+
+OnFileOperation = Callable[[Gio.File, SyncRecordOp], None]
 
 
 class ProgressData(TypedDict):
@@ -100,10 +102,10 @@ def progress_file_copy_show(current_num_bytes, total_num_bytes, user_data: Progr
 
   user_data['time_previous'] = tv
 
-def delete_recurse(info: FileInfoProvider, dry_run: bool):
+def delete_recurse(info: FileInfoProvider, dry_run: bool, on_operation: OnFileOperation):
   """Delete the given file or directory, and all files and directories beneath it if applicable."""
   
-  def children_get(file: Gio.File, info: Gio.FileInfo):
+  def children_get(file: Gio.File, info: FileInfoProvider):
     if info.get_file_type() == Gio.FileType.DIRECTORY:
       return list(
         file.enumerate_children(
@@ -134,9 +136,13 @@ def delete_recurse(info: FileInfoProvider, dry_run: bool):
       )
       
       if not dry_run:
+        on_operation(file, SyncRecordOp.DELETE)
         file.delete()
+
+        
+def copy_file(src_file: FileInfoProvider, dst_file: FileInfoProvider, overwrite: bool, dry_run: bool,
+              on_operation: OnFileOperation):
   
-def copy_file(src_file: FileInfoProvider, dst_file: FileInfoProvider, overwrite: bool, dry_run: bool):
   assert(src_file.get_file_type() != Gio.FileType.DIRECTORY)
   
   logging.info(
@@ -158,6 +164,7 @@ def copy_file(src_file: FileInfoProvider, dst_file: FileInfoProvider, overwrite:
         progress_file_copy_show,
         data
       )
+      on_operation(dst_file.file, SyncRecordOp.CREATE_OR_UPDATE)
     except GLib.GError:
       logging.error(f"Error copying file {src_file.get_uri()} -> {dst_file.get_uri()}")
       raise
@@ -168,20 +175,22 @@ def copy_file(src_file: FileInfoProvider, dst_file: FileInfoProvider, overwrite:
     # on a new line.
     if data['progress_shown']:
       sys.stderr.write('\n')
-  
-def copy_file_to_dir(src_file: FileInfoProvider, dst_path: FileInfoProvider, overwrite: bool, dry_run: bool):
+
+      
+def copy_file_to_dir(src_file: FileInfoProvider, dst_path: FileInfoProvider, overwrite: bool, dry_run: bool,
+                     on_operation: OnFileOperation):
   """Copy a single file while keeping its filename the same at the destination.
 
   :param src_file: The path to the file to be copied.
   :param dst_path: The path to the directory where the file should be copied to.
                    Note that the filename of src_file will be appended to this path.
   """
-  copy_file(src_file, FileInfoProviderGio(file_at(dst_path, src_file.get_basename())), overwrite, dry_run)
-    
-def sync_recurse(src: Gio.File, dst: Gio.File, dry_run: bool, size_only: bool, case_insensitive_protect: bool,
-                 exclude_src: list[Matcher],
-                 exclude_dst: list[Matcher],
-                 exclude_matcher_finders: list[MatcherFinder]):
+  copy_file(src_file, FileInfoProviderGio(file_at(dst_path, src_file.get_basename())), overwrite, dry_run,
+            on_operation)
+
+  
+def sync_recurse(src: FileInfoProvider, dst: FileInfoProvider, sync_op: SyncOperation,
+                 on_operation: OnFileOperation = lambda _, __: None):
   
   """Syncronize 'src' and 'dst' so that the files at 'dst' match the files at 'src' in content.
 
@@ -194,32 +203,34 @@ def sync_recurse(src: Gio.File, dst: Gio.File, dry_run: bool, size_only: bool, c
   """
 
   stack: deque[tuple[FileInfoProvider, FileInfoProvider, list[Matcher], list[Matcher]]] \
-    = deque([(FileInfoProviderGio(src), FileInfoProviderGio(dst), exclude_src, exclude_dst)])
+    = deque([(src, dst, sync_op.exclude_src, sync_op.exclude_dst)])
   
   done = 0
   progress_last = time.time()
-  dst_original = FileInfoProviderGio(dst)
+  dst_original = dst
 
-  attrs = set() if size_only else {Gio.FILE_ATTRIBUTE_TIME_MODIFIED, Gio.FILE_ATTRIBUTE_TIME_MODIFIED_USEC}
+  attrs = set() if sync_op.size_only else {Gio.FILE_ATTRIBUTE_TIME_MODIFIED, Gio.FILE_ATTRIBUTE_TIME_MODIFIED_USEC}
   
   while stack:
     src, dst, exclude_src, exclude_dst = stack.pop()
 
     # Note that the original destination path needs to be excluded from syncing operations, to avoid infinite
     # recursion in case the dest directory is nested in the source.
-    src_files, src_dirs = files_and_dirs_get(src, [dst_original], attrs, case_insensitive_protect)
+    src_files, src_dirs = files_and_dirs_get(src, [dst_original], attrs, sync_op.case_insensitive_protect)
 
     try:
-      dst_files, dst_dirs = files_and_dirs_get(dst, [], attrs, case_insensitive_protect)
+      dst_files, dst_dirs = files_and_dirs_get(dst, [], attrs, sync_op.case_insensitive_protect)
     except GioSyncNotFound as e:
+      print("!!NOT FOUND", dst.get_path())
       dst_files = []
       dst_dirs = []
 
       # Any destination directory not found will be created.
       try:
         logging.info(f"+/ {decode_uri(dst.file.get_uri())}")
-        if not dry_run:
+        if not sync_op.dry_run:
           dst.file.make_directory()
+          on_operation(dst.file, SyncRecordOp.CREATE_OR_UPDATE)
       except GLib.GError as e:
         if not e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.EXISTS):
           raise
@@ -234,7 +245,7 @@ def sync_recurse(src: Gio.File, dst: Gio.File, dry_run: bool, size_only: bool, c
     # Note that any discovered Matchers will also be applied to subdirectories.
     # This is the current behaviour but may change in future or per-Matcher.
     def get_exclude_matchers_from_finders(entries: list[FileInfoProvider], path: Gio.File):
-      result_with_none = [f.matcher_for_path(entries, path) for f in exclude_matcher_finders]
+      result_with_none = [f.matcher_for_path(entries, path) for f in sync_op.exclude_matcher_finders]
       return [m for m in result_with_none if m]
 
     new_src_matchers = get_exclude_matchers_from_finders(src_files, src)
@@ -253,8 +264,8 @@ def sync_recurse(src: Gio.File, dst: Gio.File, dry_run: bool, size_only: bool, c
     exclude_final_dst = \
       exclude_dst + get_exclude_matchers_from_finders(src_files, src)
 
-    src_diff_dirs = Diff(src_dirs, dst_dirs, True, size_only, exclude_final_src, exclude_final_dst)
-    src_diff = Diff(src_files, dst_files, False, size_only, exclude_final_src, exclude_final_dst)
+    src_diff_dirs = Diff(src_dirs, dst_dirs, True, sync_op.size_only, exclude_final_src, exclude_final_dst)
+    src_diff = Diff(src_files, dst_files, False, sync_op.size_only, exclude_final_src, exclude_final_dst)
 
     if any(diff.is_dirty() for diff in [src_diff_dirs, src_diff]):
       logging.debug("Sync required at %s", decode_uri(dst.get_uri()))
@@ -273,20 +284,20 @@ def sync_recurse(src: Gio.File, dst: Gio.File, dry_run: bool, size_only: bool, c
         stack.append((extra.entry, FileInfoProviderGio(extra.file_at(dst)), exclude_final_src, exclude_final_dst))
         
       for missing in src_diff_dirs.missing:
-        delete_recurse(missing.entry, dry_run)
+        delete_recurse(missing.entry, sync_op.dry_run, on_operation)
 
     if src_diff.is_dirty() or src_diff.excluded_is:
       logging.debug(src_diff.describe() + "\n")
       
     if src_diff.is_dirty():
       for extra in src_diff.extra:
-        copy_file_to_dir(extra.entry, dst, False, dry_run)
+        copy_file_to_dir(extra.entry, dst, False, sync_op.dry_run, on_operation)
 
       for changed_src, changed_dst in src_diff.changed:
-        copy_file(changed_src.entry, changed_dst.entry, True, dry_run)
+        copy_file(changed_src.entry, changed_dst.entry, True, sync_op.dry_run, on_operation)
 
       for missing in src_diff.missing:
-        delete_recurse(missing.entry, dry_run)
+        delete_recurse(missing.entry, sync_op.dry_run, on_operation)
 
     # For the directory being examined, any directories missing from 'dst' will be copied in the next iteration,
     # and any extra directories not found in 'src' will have been deleted already.
@@ -310,7 +321,7 @@ def list_recurse(path: Gio.File):
     try:
       files, dirs = files_and_dirs_get(path, [], set(), False)
     except GioSyncNotFound:
-      logging.warning("File disappeared: '%s'", decode_uri(path.get_uri()))
+      logging.warning(f"File disappeared: `{decode_uri(path.get_uri())}'")
       continue
     except GLib.GError as e:
       logging.warning("%s", e)
@@ -319,96 +330,8 @@ def list_recurse(path: Gio.File):
     for info in files:
       print(decode_uri(info.file.get_uri()))
 
-    stack.extend(reversed([d for d, _ in dirs]))
+    stack.extend(list(reversed(dirs)))
 
-def sync_with_db(operation: SyncOperation, journal: SyncJournal):
-  
-  stack: deque[tuple[Gio.File, Gio.File, list[Matcher], list[Matcher]]] \
-    = deque([(operation.src, operation.dst, operation.exclude_src, operation.exclude_dst)])
-
-  db = SyncDb.from_journal(journal)
-  
-  done = 0
-  progress_last = time.time()
-
-  attrs = DEFAULT_FILE_ATTRIBUTES.union({
-    Gio.FILE_ATTRIBUTE_TIME_MODIFIED,
-    Gio.FILE_ATTRIBUTE_TIME_CHANGED,
-    Gio.FILE_ATTRIBUTE_UNIX_INODE
-  })
-  
-  while stack:
-    src, dst, exclude_src, exclude_dst = stack.pop()
-
-    # Note that the original destination path needs to be excluded from syncing operations, to avoid infinite
-    # recursion in case the dest directory is nested in the source.
-    src_files, src_dirs = files_and_dirs_get(src, [operation.dst], attrs, operation.case_insensitive_protect)
-    
-    try:
-      dst_files, dst_dirs = files_and_dirs_get(dst, [], attrs, operation.case_insensitive_protect)
-    except GioSyncNotFound as e:
-      dst_files = []
-      dst_dirs = []
-
-      # Any destination directory not found will be created.
-      try:
-        logging.info(f"+/ {decode_uri(dst.get_uri())}")
-        if not operation.dry_run:
-          dst.make_directory()
-          journal.add_record(SyncRecord.from_fileinfo(src.info))
-          
-      except GLib.GError as e:
-        if not e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.EXISTS):
-          raise
-        
-    if time.time() - progress_last >= 1:
-      progress_operation_show(len(stack), done)
-      progress_last = time.time()
-
-    # See if there are any more matchers that should be extracted from this set of files, such as looking for a
-    # '.gitignore' file.
-    #
-    # Note that any discovered Matchers will also be applied to subdirectories.
-    # This is the current behaviour but may change in future or per-Matcher.
-    def get_exclude_matchers_from_finders(entries: list[FileInfoProvider], path: Gio.File):
-      result_with_none = [f.matcher_for_path(entries, path) for f in operation.exclude_matcher_finders]
-      return [m for m in result_with_none if m]
-
-    new_src_matchers = get_exclude_matchers_from_finders(src_files, src)
-    if new_src_matchers:
-      logging.debug("Discovered a new set of exclusions: %s",
-                    ','.join([m.description for m in new_src_matchers]))
-      
-    exclude_final_src = exclude_src + new_src_matchers
-
-    # Note that 'src_files' is used as input here, as only .gitignore files (for example) on the source side are
-    # checked. However, a set of "right-side"/destination matchers should also be generated (with 'dst' as the base
-    # dir in that case) so that files can be properly excluded from the right according to these rules.
-    #
-    # The Matchers for both src and dst are basically created twice from the same set of files, but this is ok to keep
-    # the code complexity down.
-    exclude_final_dst = \
-      exclude_dst + get_exclude_matchers_from_finders(src_files, src)
-
-    src_diff_dirs = Diff(src_dirs, dst_dirs, True, operation.size_only, exclude_final_src, exclude_final_dst)
-    src_diff = Diff(src_files, dst_files, False, operation.size_only, exclude_final_src, exclude_final_dst)
-      
-    # 1. Foreach entry in src
-    #    Is dir?
-    #      Check dst, create if not present.
-    #      Add to journal
-    #    File in db?
-    #      T. Db entry changed? Copy to dst.
-    #      F. Check hashes, copy to dst if absent or different.
-    #    Add to journal.
-    #    Add to db + mark present.
-    # 2. Reverse-foreach file in db
-    #    Assert: db is ordered by path depth.
-    #    a. File marked present?
-    #       T. Pass.
-    #       F. Delete from dst if present there.
-    # 3. Write compacted journal.
-    
 def main():
   parser = argparse.ArgumentParser(
     formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -465,8 +388,8 @@ def main():
 
   if args.dst:
     sync_op = SyncOperation(
-      src=Gio.File.new_for_commandline_arg(args.src),
-      dst=Gio.File.new_for_commandline_arg(args.dst),
+      src=args.src,
+      dst=args.dst,
       dry_run=args.dry_run,
       size_only=args.size_only,
       case_insensitive_protect=False,
@@ -481,8 +404,8 @@ def main():
       not args.no_case_insensitive_protect \
       and (
         (
-          sync_op.src.get_uri_scheme() not in case_insensitive_schemes
-          and sync_op.dst.get_uri_scheme() in case_insensitive_schemes
+          Gio.File.new_for_commandline_arg(sync_op.src).get_uri_scheme() not in case_insensitive_schemes
+          and Gio.File.new_for_commandline_arg(sync_op.dst).get_uri_scheme() in case_insensitive_schemes
         )
         or args.case_insensitive_protect
       )
@@ -494,13 +417,13 @@ def main():
     if args.ignore:
       full_ignore_list = '\n'.join(args.ignore)
       logging.info("Excluding files matching gitignore spec:\n  %s", '\n  '.join(full_ignore_list.split()))
-      sync_op.exclude_src.append(MatcherGitignore.from_text(full_ignore_list, sync_op.src))
-      sync_op.exclude_dst.append(MatcherGitignore.from_text(full_ignore_list, sync_op.dst))
+      sync_op.exclude_src.append(MatcherGitignore.from_text(full_ignore_list, Gio.File.new_for_commandline_arg(sync_op.src)))
+      sync_op.exclude_dst.append(MatcherGitignore.from_text(full_ignore_list, Gio.File.new_for_commandline_arg(sync_op.dst)))
 
     for f in args.ignore_file:
       logging.info("Excluding files matching gitignore spec in file '%s'", f)
-      sync_op.exclude_src.append(MatcherGitignore.from_file(Gio.File.new_for_commandline_arg(f), sync_op.src))
-      sync_op.exclude_dst.append(MatcherGitignore.from_file(Gio.File.new_for_commandline_arg(f), sync_op.dst))
+      sync_op.exclude_src.append(MatcherGitignore.from_file(Gio.File.new_for_commandline_arg(f), Gio.File.new_for_commandline_arg(sync_op.src)))
+      sync_op.exclude_dst.append(MatcherGitignore.from_file(Gio.File.new_for_commandline_arg(f), Gio.File.new_for_commandline_arg(sync_op.dst)))
 
     if args.gitignore:
       logging.info("Excluding anything matched by any of the source paths' \".gitignore\" files")
@@ -508,13 +431,50 @@ def main():
 
     # Run sync
     if args.sync_db:
-      total = sync_with_db(sync_op, SyncJournal(None))
+      logging.info(f"Reading journal from path `{args.sync_db}`")
+      
+      journal = SyncJournal.load_or_create(
+        args.sync_db,
+        SyncMetadata(src_path=sync_op.src,dst_path=sync_op.dst)
+        )
+      
+      dst_file = Gio.File.new_for_commandline_arg(sync_op.dst)
+
+      dst_record = SyncRecord.from_fileinfo(
+        SyncRecordOp.CREATE_OR_UPDATE,
+        dst_file.get_parent(),
+        dst_file.query_info(DEFAULT_FILE_ATTRIBUTES_STR, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS)
+      )
+
+      journal.add_record(dst_record)
+      
+      db = SyncDb.from_journal(journal)
+
+      db.update_record(DbSyncRecord(dst_record))
+      
+      def update_journal_on_operation(file: Gio.File, op: SyncRecordOp):
+        record = SyncRecord.from_fileinfo(
+          op,
+          file.get_parent(),
+          file.query_info(DEFAULT_FILE_ATTRIBUTES_STR, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS)
+        )
+
+        journal.add_record(record)
+        if op == SyncRecordOp.DELETE:
+          db.delete_record(record.src_path)
+        else:
+          db.update_record(DbSyncRecord(record))
+
+      total = sync_recurse(FileInfoProviderGio(Gio.File.new_for_commandline_arg(sync_op.src)),
+                           FileInfoProviderSyncDb(db, dst_file, ''),
+                           sync_op, update_journal_on_operation)
+
+      db.write(args.sync_db)
+      
     else:
-      total = sync_recurse(sync_op.src, sync_op.dst, sync_op.dry_run, sync_op.size_only,
-                           sync_op.case_insensitive_protect,
-                           sync_op.exclude_src, sync_op.exclude_dst, sync_op.exclude_matcher_finders)
+      total = sync_recurse(FileInfoProviderGio(sync_op.src), FileInfoProviderGio(sync_op.dst), sync_op)
     
-      progress_operation_show(0, total)
+    progress_operation_show(0, total)
       
     logging.info("Done")
   else:

@@ -17,6 +17,8 @@ You should have received a copy of the GNU Affero General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import io
+import json
 import os
 import subprocess
 import tempfile
@@ -24,7 +26,7 @@ import unittest
 from pathlib import Path, PurePath
 
 def run(*args):
-  args_final = ["gio-sync", "--verbose"] + list(args)
+  args_final = ["python", "-m", "gio_sync.gio_sync", "--verbose"] + list(args)
   print("RUN ", args_final)
   result = subprocess.run(args_final, capture_output=True, universal_newlines=True)
   print("\n\nSTDOUT:\n" + result.stdout)
@@ -63,6 +65,14 @@ def make_test_files(src_dir, srcs, dst_dir, dsts):
   return srcs, dsts
 
 
+def print_tree(path):
+  for dir, dirs, files in os.walk(path):
+    for d in dirs:
+      print(f"{os.path.join(dir,d)}/")
+    for file in files:
+      print(os.path.join(dir,file))
+        
+
 class Test(unittest.TestCase):
 
   def check_files(self, src_dir, srcs, dst_dir, expected=None):
@@ -94,9 +104,10 @@ class Test(unittest.TestCase):
     print("All file modification times are >= source.")
     
   def run_and_check_files(self, src_dir, srcs, dst_dir, dsts, expected_dsts=None, *postargs):
-    make_test_files(src_dir, srcs, dst_dir, dsts)
+    srcs, dsts = make_test_files(src_dir, srcs, dst_dir, dsts)
     run(src_dir, dst_dir, *postargs)
     self.check_files(src_dir, srcs, dst_dir, expected_dsts)
+    return srcs, dsts
 
     
   def test_recurse(self):
@@ -275,6 +286,80 @@ class Test(unittest.TestCase):
                                 "child_with_gitignore/.gitignore",
                                 "child_with_gitignore/child2/do_not_rootignore_me_i'm_not_root.txt"],
                                '--gitignore')
-      
+
+  def test_syncdb(self):
+    with tempfile.TemporaryDirectory() as src:
+      with tempfile.TemporaryDirectory() as dst:
+        file_src = os.path.join(src, "in")
+        
+        srcs, _ = self.run_and_check_files(
+          file_src,
+          [
+            "subdir/0.txt"
+          ],
+          dst,
+          [],
+          None,
+          '--sync-db', os.path.join(src, "syncdb.json")
+        )
+
+        with open(os.path.join(src, "syncdb.json")) as f:
+          print(f.read())
+
+        print("APPENDING JOURNAL")
+        
+        with open(os.path.join(src, "syncdb.json"), "a+") as f:
+          extra_dst_files = [
+            {
+              "ctime": "1796453516",
+              "ftype": "f",
+              "inode": "20120",
+              "mtime": "1796453516",
+              "operation": "cu",
+              "size": "0",
+              "src_path": dst + "/subdir/extra.txt"
+            },
+            {
+              "ctime": "1796453516",
+              "ftype": "d",
+              "inode": "20120",
+              "mtime": "1796453516",
+              "operation": "cu",
+              "size": "0",
+              "src_path": dst + "/subdir_extra"
+            },
+            {
+              "ctime": "1796453516",
+              "ftype": "f",
+              "inode": "20120",
+              "mtime": "1796453516",
+              "operation": "cu",
+              "size": "0",
+              "src_path": dst + "/subdir_extra/extra.txt"
+            }
+          ]
+
+          for r in extra_dst_files:
+            json.dump(r, f)
+            if r["ftype"] == 'd':
+              print(f"MAKE DIR {r['src_path']}")
+              os.mkdir(r["src_path"])
+            else:
+              print(f"MAKE FILE {r['src_path']}")
+              with open(r["src_path"], 'w') as _:
+                pass
+            f.write("\n")
+
+        print_tree(dst)
+            
+        with open(os.path.join(src, "syncdb.json")) as f:
+          print(f.read())
+            
+        run(file_src, dst, '--sync-db', os.path.join(src, "syncdb.json"))
+        self.check_files(file_src, srcs, dst)
+          
+        with open(os.path.join(src, "syncdb.json")) as f:
+          print(f.read())
+          
 if __name__ == '__main__':
   unittest.main()

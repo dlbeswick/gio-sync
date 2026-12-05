@@ -6,8 +6,8 @@ from dataclasses import dataclass
 
 @dataclass 
 class SyncOperation:
-  src: Gio.File
-  dst: Gio.File
+  src: str
+  dst: str
   dry_run: bool
   size_only: bool
   case_insensitive_protect: bool

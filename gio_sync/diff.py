@@ -105,7 +105,7 @@ class Diff:
     
     leftfiles = set(left.values())
     rightfiles = set(right.values())
-    
+
     extra = leftfiles.difference(rightfiles)
     self.extra = sorted_list(extra)
     

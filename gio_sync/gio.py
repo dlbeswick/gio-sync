@@ -13,7 +13,9 @@ import urllib.parse
 DEFAULT_FILE_ATTRIBUTES = [Gio.FILE_ATTRIBUTE_STANDARD_NAME,
                            Gio.FILE_ATTRIBUTE_STANDARD_SIZE,
                            Gio.FILE_ATTRIBUTE_STANDARD_TYPE,
-                           Gio.FILE_ATTRIBUTE_TIME_MODIFIED]
+                           Gio.FILE_ATTRIBUTE_TIME_CHANGED,
+                           Gio.FILE_ATTRIBUTE_TIME_MODIFIED,
+                           Gio.FILE_ATTRIBUTE_UNIX_INODE]
 
 DEFAULT_FILE_ATTRIBUTES_STR = ','.join(DEFAULT_FILE_ATTRIBUTES)
 
@@ -118,8 +120,8 @@ class FileInfoProviderGio(FileInfoProvider):
     if not self._info:
       self._info = self.file.query_info(DEFAULT_FILE_ATTRIBUTES_STR, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS)
     return self._info
-  
-    
+
+
 def decode_uri(f: Gio.File):
   return urllib.parse.unquote(f)
 
@@ -128,9 +130,9 @@ def file_at(gfile: Gio.File, *paths: str) -> Gio.File:
   return Gio.File.new_for_uri(gfile.get_uri() + '/' + '/'.join([urllib.parse.quote(f) for f in paths]))
 
 
-def files_and_dirs_get(file_info: FileInfoProvider, exclude: list[Gio.File], attrs_extra: set, case_insensitive_protect: bool) -> (
-    tuple[list[FileInfoProvider], list[FileInfoProvider]]
-):
+def files_and_dirs_get(file_info: FileInfoProvider, exclude: list[Gio.File], attrs_extra: set,
+                       case_insensitive_protect: bool
+                       ) -> tuple[list[FileInfoProvider], list[FileInfoProvider]]:
   """Get a list of metadata of directories and files at the given path.
 
   If a path to a file is given, rather than a path to a directory, then just that single file will be returned

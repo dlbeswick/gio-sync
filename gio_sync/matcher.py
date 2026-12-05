@@ -32,7 +32,7 @@ class MatcherGitignore(Matcher):
     )
 
   @staticmethod
-  def from_text(text: str, base_dir: FileInfoProvider):
+  def from_text(text: str, base_dir: Gio.File):
     return MatcherGitignore(
       py_walk.get_parser_from_text(text, base_dir.get_path()),
       f"gitignore spec '{text}'"
