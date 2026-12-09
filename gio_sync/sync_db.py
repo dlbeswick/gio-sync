@@ -136,7 +136,7 @@ class SyncRecord:
     """:return: empty string if the parent is root, or if the path itself is root."""
     return '/'.join(self.path.split('/')[:-1])
 
-  def with_checksum(self, csum: int) -> SyncRecord:
+  def with_checksum(self, csum: int) -> 'SyncRecord':
     return SyncRecord(csum, self.ctime, self.ftype, self.inode, self.mtime, self.operation, self.size, self.path)
 
   
@@ -287,6 +287,7 @@ class FileInfoProviderSyncDb(FileInfoProvider):
     self.parent = parent
     self.root = root
 
+    assert db.sync
     if not db.sync.is_complete:
       # In the case of a partially-built db, the metadata query operations will fall back to the real gio dest if no
       # entry is present in the db.

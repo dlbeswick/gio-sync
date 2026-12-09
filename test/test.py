@@ -25,6 +25,14 @@ import tempfile
 import unittest
 from pathlib import Path, PurePath
 
+
+# One of:
+# (path, contents, modtime seconds)
+# (path, contents)
+# path
+TestFileInfo = list[tuple[str, str, int]]|list[tuple[str, str]]|list[str]    
+
+
 def run_ignore_fail(*args):
   args_final = ["python", "-m", "gio_sync.gio_sync", "--verbose"] + list(args)
   print("RUN ", args_final)
@@ -91,12 +99,7 @@ def print_tree(path):
     for file in files:
       print(Path(dir,file))
 
-# One of:
-# (path, contents, modtime seconds)
-# (path, contents)
-# path
-TestFileInfo = list[tuple[str, str, int]]|list[tuple[str, str]]|list[str]    
-
+      
 class Test(unittest.TestCase):
 
   def check_files(self,

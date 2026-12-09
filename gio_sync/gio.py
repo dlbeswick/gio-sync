@@ -16,9 +16,6 @@ You should have received a copy of the GNU Affero General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """
-import gi
-gi.require_version("Gio", "2.0")
-gi.require_version("GLib", "2.0")
 from gi.repository import Gio # type: ignore
 from gi.repository import GLib # type: ignore
 
@@ -108,7 +105,7 @@ def truncate(s: str, i: int) -> str:
   else:
     return s[:i]+"..."
   
-def checksum(file: Gio.Sync) -> int:
+def checksum(file: Gio.File) -> int:
   msg = f"Checksum `{truncate(decode_uri(file.get_parent().get_uri()),16)}{truncate(file.get_basename(),32)}'"
   
   with ProgressDisplay(message=msg) as progress:
@@ -159,7 +156,7 @@ class FileInfoProvider(abc.ABC):
     ...
 
   @abstractmethod
-  def enumerate_children(self, attrs: list[str], flags: Gio.FileQueryInfoFlags) -> list[FileInfoProvider]:
+  def enumerate_children(self, attrs: list[str], flags: Gio.FileQueryInfoFlags) -> 'list[FileInfoProvider]':
     ...
 
   def __eq__(self, rhs):
@@ -171,7 +168,7 @@ class FileInfoProvider(abc.ABC):
       raise RuntimeError("Bad comparison")
 
   @abstractmethod
-  def with_name(self, name: str) -> FileInfoProvider:
+  def with_name(self, name: str) -> 'FileInfoProvider':
     ...
     
   @abstractmethod

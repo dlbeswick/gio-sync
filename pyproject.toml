@@ -15,7 +15,7 @@ authors = [
   { name = "David Beswick", email = "dlbeswick@gmail.com" }
 ]
 license = "AGPL-3.0-or-later"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 
 [project.urls]
 Homepage = "https://github.com/dlbeswick/gio-sync"
@@ -24,4 +24,4 @@ Homepage = "https://github.com/dlbeswick/gio-sync"
 gio-sync = "gio_sync:gio_sync.main"
 
 [tool.pyright]
-pythonVersion = "3.10"
+pythonVersion = "3.11"
