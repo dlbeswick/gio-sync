@@ -64,7 +64,8 @@ jobs:
     # Extract the most recent block of release notes from the markdown file.
     - run: sed -n 'p; :loop n; /^# /q; p; b loop' CHANGELOG.md > release-notes.md
     - run: cat release-notes.md
-    
+
+    # https://cli.github.com/manual/gh_release_create
     - run:
         gh release create
         --draft
